@@ -14,6 +14,8 @@ All players must place their ship in different sections of the map.
 
 There is always a total of 6 players. You and 5 others.
 
+Each player is automaticly assigned a color.
+
 ## AI bot
 
 In the inital version of the game, the AI bots will be very simple rule based actions.
@@ -21,3 +23,17 @@ In the inital version of the game, the AI bots will be very simple rule based ac
 - Always move to the closes star
 - If on a star hex, consume it
 - If you have enugh energy to move three hex and fire the big gun, fire the big gun at the last known location of any another player
+
+## Action overlay
+
+When a information ring hits a player, A information clicklet is shown in the hex where the action occured. The border of the clicklet shows the players color.
+
+*---------------------*
+| Big Gun Source      |
+| Player 1 - Turn 2   |
+*---------------------*
+
+*---------------------*
+| Big Gun Desintation |
+| Player 1 - Turn 2   |
+*---------------------*

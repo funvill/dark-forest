@@ -1,108 +1,44 @@
 # Dark Forest
 
-A hidden-movement, information-warfare strategy game inspired by the "Dark Forest" hypothesis from The Three-Body Problem.
+A solo, turn-based hidden-movement game for a phone browser. You and two
+bots each fly one ship across a small star map. Ships must feed on stars
+to live, feeding is loud, and anything loud tells the others where you
+were. Last ship alive wins.
 
-## Features
+This is a from-scratch prototype built to answer one question: within a
+ten-minute game, do you get a kill you worked out from clues, and a
+moment of feeling hunted?
 
-- **Hex Grid Map**: Interactive hexagonal grid with infinite panning
-- **ThreeJS Rendering**: 3D graphics with orthographic top-down view
-- **Ship with Particle Trail**: Rotating ship at center with particle effects
-- **Fog of War**: CSS overlay that grays out distant hexes
-- **Interactive UI**: Click hexes to view information, hover for highlights
-- **React + TypeScript**: Modern web technologies with type safety
+## Play
 
-## Tech Stack
-
-- **Framework**: React 19 with TypeScript
-- **3D Graphics**: ThreeJS (native implementation)
-- **Hex Grid Logic**: honeycomb-grid library
-- **State Management**: Zustand
-- **Styling**: TailwindCSS
-- **Build Tool**: Vite
-- **Code Quality**: ESLint + Prettier
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js (v18 or higher)
-- npm
-
-### Installation
-
-```bash
-npm install
-```
-
-### Development
-
-```bash
-npm run dev
-```
-
-Visit `http://localhost:5173` to see the game in action.
-
-### Build
-
-```bash
-npm run build
-```
-
-### Deploy to GitHub Pages
-
-```bash
-npm run deploy
-```
-
-## Controls
-
-- **Mouse Drag**: Pan around the map
-- **Mouse Hover**: Highlight hexes and see coordinates
-- **Mouse Click**: Open hex information dialog
-
-## Project Structure
+No build step. Serve the folder and open it:
 
 ```
-src/
-  ├── components/
-  │   ├── GameCanvas.tsx    # Main ThreeJS scene
-  │   ├── Header.tsx        # Top navigation bar
-  │   ├── HexInfoModal.tsx  # Hex details dialog
-  │   └── FogOfWar.tsx      # CSS fog overlay
-  ├── store/
-  │   └── gameStore.ts      # Zustand state management
-  ├── App.tsx               # Main app component
-  └── index.css             # Global styles
+python -m http.server 8377
 ```
 
-## Game Features
+Then visit http://localhost:8377 (or your computer's address on the same
+Wi-Fi from a phone). Tap **Rules** in the game for how to play, and
+**Show all** to see the bots and what they believe.
 
-### Map
+## Tune
 
-- Hexagonal grid covering the entire window
-- ~100px hexagons (50px radius)
-- Black background with light gray borders
-- Infinite panning in all directions
-- Fog of war at 20 hex distance
+Every rule number is in `RULES` at the top of `src/rules.js`. To see what
+a change does across thousands of bot-against-bot games:
 
-### Ship
+```
+node sim.mjs 2000
+node sim.mjs 2000 GUN_RANGE=4 DECOYS=3
+node sim.mjs 2000 NODECOY=0      # seat 0 never uses decoys; compare wins by seat
+```
 
-- Located at map coordinate (0, 0)
-- Cone-shaped 3D model
-- Rotates at 3 RPM
-- Particle trail effect
+## Layout
 
-### Interactions
-
-- Hover: Yellow highlight and coordinate display
-- Click: Opens information modal
-- Drag: Pan camera around the map
-
-## Future Development
-
-See `docs/00-project-vision.md` for the full game vision and planned features.
-
-## License
-
-MIT
-
+- `src/rules.js` - the rules. No drawing, no bot logic.
+- `src/bot.js` - the bot. Sees only what the rules hand every ship.
+- `src/memory.js` - what one ship remembers; shared by bots and the screen.
+- `src/main.js`, `index.html` - the screen.
+- `sim.mjs` - headless simulator.
+- `GLOSSARY.md` - the game's vocabulary.
+- `docs/adr/` - decisions worth remembering.
+- `archive/v0.2-react/` - the previous React and three.js build.

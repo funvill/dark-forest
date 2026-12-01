@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,25 +22,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
+      # There is no build step: the game is plain HTML and ES modules.
+      - name: Collect the site
+        run: |
+          mkdir _site
+          cp index.html _site/
+          cp -r src _site/src
+          sed -i "s/BUILD = 'dev'/BUILD = '${GITHUB_SHA::7}'/" _site/src/version.js
+          grep -q "BUILD = '${GITHUB_SHA::7}'" _site/src/version.js
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build
+      - name: Check the rules still run
+        run: node sim.mjs 200
 
       - name: Setup Pages
-        uses: actions/configure-pages@v4
+        uses: actions/configure-pages@v5
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: './dist'
+          path: './_site'
 
   deploy:
     environment:

@@ -1,13 +1,89 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>darkforest</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#070b12">
+<title>Dark Forest</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #070b12; color: #d7e0ee;
+    font: 15px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; height: 100dvh; max-width: 560px; margin: 0 auto;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #top { display: flex; align-items: center; gap: 14px; padding: 8px 12px; font-variant-numeric: tabular-nums; }
+  #top b { font-size: 18px; color: #fff; }
+  #top .stat { display: flex; flex-direction: column; font-size: 11px; color: #7f8da3; text-transform: uppercase; letter-spacing: .04em; }
+  #top .spacer { flex: 1; }
+  #top button { background: none; border: 1px solid #2a3850; color: #9fb0c8; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+  #top button.on { background: #3a2a55; color: #fff; border-color: #7a5bd0; }
+  #energy.low { color: #ff7a6b; }
+  #board { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #log { height: 4.2em; padding: 4px 12px; font-size: 13px; color: #9fb0c8; overflow: hidden; }
+  #log div:first-child { color: #fff; }
+  #bar { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 6px 8px 10px; }
+  #bar button { min-height: 56px; border-radius: 10px; border: 1px solid #2a3850; background: #141d2c; color: #e8eef8;
+    font-size: 15px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #bar button small { font-weight: 400; font-size: 11px; color: #8a99b0; }
+  #bar button:disabled { opacity: .3; }
+  #bar button.go { background: #1f4f7a; border-color: #4aa3e8; }
+  #bar button.danger.go { background: #7a2323; border-color: #ef6a5a; }
+  #bar button.armed { background: #3a2a66; border-color: #aa82ff; }
+  #sheet { max-height: 46%; overflow: auto; background: #0e1522;
+    border-top: 1px solid #2a3850; padding: 14px 16px; display: none; }
+  body.ended #log, body.ended #bar { display: none; }
+  #sheet.open { display: block; }
+  #sheet h2 { margin: 0 0 6px; font-size: 20px; }
+  #sheet p, #sheet li { color: #b9c5d8; margin: 4px 0; }
+  #sheet ul { padding-left: 18px; margin: 6px 0; }
+  #sheet button { margin-top: 10px; width: 100%; min-height: 50px; border-radius: 10px; border: 0; background: #2f7fd0; color: #fff; font-size: 16px; font-weight: 600; }
+  #sheet .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
+  #sheet .stat { background: #141d2c; border-radius: 8px; padding: 8px 4px; text-align: center; font-size: 11px;
+    color: #8a99b0; display: flex; flex-direction: column; }
+  #sheet .stat b { font-size: 20px; color: #fff; font-variant-numeric: tabular-nums; }
+  #sheet.win { background: linear-gradient(180deg, #2a2208, #0e1522 70%); border-top-color: #ffd76a; }
+  #sheet.win h2 { color: #ffd76a; font-size: 26px; letter-spacing: .02em; animation: rise .7s ease-out; }
+  #sheet.win .stat { background: #2b2410; }
+  #sheet.win .stat b { color: #ffe9a8; }
+  #sheet.win button { background: #d9a520; color: #1a1300; }
+  #sheet .badge { display: inline-block; background: #ffd76a; color: #1a1300; font-weight: 700; font-size: 12px;
+    padding: 3px 10px; border-radius: 99px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px) scale(.94); } to { opacity: 1; transform: none; } }
+  #tip { position: absolute; display: none; max-width: 250px; pointer-events: none; background: #101a2bf2;
+    border: 1px solid #33455f; border-radius: 8px; padding: 7px 10px; font-size: 12.5px; color: #cfd9e8;
+    box-shadow: 0 6px 20px #000a; z-index: 2; }
+  #ver { position: absolute; right: 8px; bottom: 4px; font-size: 11px; color: #7f8da3; pointer-events: none;
+    font-variant-numeric: tabular-nums; z-index: 1; }
+  #tip div + div { margin-top: 3px; }
+  #tip b { color: #fff; }
+  #tip i { color: #8a99b0; font-style: normal; }
+  @media (prefers-reduced-motion: reduce) { #sheet.win h2 { animation: none; } }
+</style>
+</head>
+<body>
+  <div id="top">
+    <div class="stat">Turn <b id="turn">0</b></div>
+    <div class="stat">Energy <b id="energy">0</b></div>
+    <div class="stat">Ships alive <b id="alive">3</b></div>
+    <div class="spacer"></div>
+    <button id="help">Rules</button>
+    <button id="debug">Show all</button>
+  </div>
+  <div id="board">
+    <canvas id="c"></canvas>
+    <div id="tip"></div>
+    <div id="ver"></div>
+  </div>
+  <div id="sheet"></div>
+  <div id="log"></div>
+  <div id="bar">
+    <button id="move">Move<small></small></button>
+    <button id="fire" class="danger">Fire<small></small></button>
+    <button id="feed">Feed<small></small></button>
+    <button id="decoy">Decoy<small></small></button>
+    <button id="wait">Wait<small></small></button>
+  </div>
+  <script type="module" src="src/main.js"></script>
+</body>
 </html>
