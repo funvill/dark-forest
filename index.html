@@ -22,7 +22,7 @@
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
   #log { height: 4.2em; padding: 4px 12px; font-size: 13px; color: #9fb0c8; overflow: hidden; }
   #log div:first-child { color: #fff; }
-  #bar { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 6px 8px 10px; }
+  #bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 8px 10px; }
   #bar button { min-height: 56px; border-radius: 10px; border: 1px solid #2a3850; background: #141d2c; color: #e8eef8;
     font-size: 15px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   #bar button small { font-weight: 400; font-size: 11px; color: #8a99b0; }
@@ -30,6 +30,15 @@
   #bar button.go { background: #1f4f7a; border-color: #4aa3e8; }
   #bar button.danger.go { background: #7a2323; border-color: #ef6a5a; }
   #bar button.armed { background: #1d4a3a; border-color: #78e6aa; }
+  body.placing #bar { grid-template-columns: 1fr; }
+  #sizes { display: none; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 8px; }
+  body.placing #sizes { display: grid; }
+  body.ended #sizes { display: none; }
+  #sizes button { min-height: 44px; border-radius: 10px; border: 1px solid #2a3850; background: #141d2c; color: #e8eef8;
+    font-size: 14px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #sizes button small { font-weight: 400; font-size: 11px; color: #8a99b0; }
+  #sizes button.on { background: #1f4f7a; border-color: #4aa3e8; }
+  body.placing #bar button:not(#move) { display: none; }
   #sheet { max-height: 46%; overflow: auto; background: #0e1522;
     border-top: 1px solid #2a3850; padding: 14px 16px; display: none; }
   body.ended #log, body.ended #bar { display: none; }
@@ -56,6 +65,10 @@
   #ver { position: absolute; right: 8px; bottom: 4px; font-size: 11px; color: #7f8da3; pointer-events: none;
     font-variant-numeric: tabular-nums; z-index: 1; }
   #tip div + div { margin-top: 3px; }
+  #replay { position: absolute; right: 8px; top: 4px; display: none; gap: 6px; z-index: 1; }
+  body.ended #replay { display: flex; }
+  #replay button { min-width: 44px; min-height: 36px; border-radius: 8px; border: 1px solid #2a3850; background: #141d2cdd;
+    color: #e8eef8; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
   #tip b { color: #fff; }
   #tip i { color: #8a99b0; font-style: normal; }
   @media (prefers-reduced-motion: reduce) { #sheet.win h2 { animation: none; } }
@@ -74,13 +87,14 @@
     <canvas id="c"></canvas>
     <div id="tip"></div>
     <div id="ver"></div>
+    <div id="replay"></div>
   </div>
   <div id="sheet"></div>
   <div id="log"></div>
+  <div id="sizes"></div>
   <div id="bar">
     <button id="move">Move<small></small></button>
     <button id="jump">Jump<small></small></button>
-    <button id="probe">Probe<small></small></button>
     <button id="fire" class="danger">Fire<small></small></button>
     <button id="feed">Feed<small></small></button>
   </div>
