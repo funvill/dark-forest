@@ -28,8 +28,8 @@ a change does across thousands of bot-against-bot games:
 
 ```
 node sim.mjs 2000
-node sim.mjs 2000 GUN_RANGE=4 DECOYS=3
-node sim.mjs 2000 NODECOY=0      # seat 0 never uses decoys; compare wins by seat
+node sim.mjs 2000 GUN_RANGE=4 FIRE_COST=2
+node sim.mjs 2000 NO=probe,jump    # seat 0 never probes or jumps; compare wins by seat
 ```
 
 ## Layout

@@ -2,7 +2,7 @@
 // Everything shown in normal play comes from the player's Memory. Only the
 // "Show all" switch and the end-of-game replay read the true game state.
 
-import { createGame, initialView, step, actionCost } from './rules.js';
+import { createGame, initialView, step, actionCost, zoneOf } from './rules.js';
 import { Bot } from './bot.js';
 import { Memory } from './memory.js';
 import { VERSION, BUILD } from './version.js';
@@ -20,6 +20,8 @@ const CLUE = {
   feed: { color: '255,196,64', letter: 'F', did: 'fed' },
   fire: { color: '255,90,80', letter: 'G', did: 'fired the Big Gun' },
   blast: { color: '255,90,80', letter: 'B', did: '' },
+  jump: { color: '225,232,245', letter: 'J', did: 'jumped' },
+  probe: { color: '120,230,170', letter: 'P', did: '' },
 };
 const ZONE_MAX_AGE = 4;
 const MOVE_MS = 240; // how long a turn's animation takes
@@ -53,7 +55,7 @@ function newGame() {
     from: null, // where the player's ship is sliding from
     fresh: new Set(), // clues that arrived this turn
     replay: null,
-    decoy: null, // the star you have armed a decoy on, to go out with your next Move or Wait
+    probe: null, // the hex you have armed a probe on, to go out with your next Move
   };
   fx = [];
   closeSheet();
@@ -211,7 +213,7 @@ function drawBoard(scorched) {
   }
 }
 
-function drawStars(stars, now) {
+function drawStars(stars, now, wrecks) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const [k, energy] of stars) {
@@ -219,7 +221,8 @@ function drawStars(stars, now) {
     const c = center(h);
     const twinkle = 1 + 0.05 * Math.sin(now / 500 + h.q * 1.7 + h.r * 2.3);
     const rad = geo.size * (0.26 + energy * 0.028) * twinkle;
-    const color = energy >= 10 ? '159,196,255' : energy >= 7 ? '255,226,122' : '255,154,106';
+    const wreck = wrecks && wrecks.has(k);
+    const color = wreck ? '196,204,216' : energy >= 10 ? '159,196,255' : energy >= 7 ? '255,226,122' : '255,154,106';
     const glow = ctx.createRadialGradient(c.x, c.y, rad * 0.5, c.x, c.y, rad * 2.1);
     glow.addColorStop(0, `rgba(${color},0.35)`);
     glow.addColorStop(1, `rgba(${color},0)`);
@@ -234,6 +237,16 @@ function drawStars(stars, now) {
     ctx.fillStyle = '#10151f';
     ctx.font = `600 ${Math.round(geo.size * 0.5)}px system-ui`;
     ctx.fillText(energy, c.x, c.y + 1);
+    if (wreck) {
+      // A wreck: the remains of a ship, drawn with a broken ring.
+      ctx.strokeStyle = `rgb(${color})`;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, rad * 1.45, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
 }
 
@@ -289,9 +302,10 @@ function drawPlay(now) {
     const age = mem.turn - clue.turn;
     if (age > ZONE_MAX_AGE || clue.type === 'blast') continue;
     const base = 0.26 - age * 0.045;
-    for (const h of ball(clue, age, R)) {
+    const before = new Set(zoneOf(rules, clue, mem.turn - 1).map(key));
+    for (const h of zoneOf(rules, clue, mem.turn)) {
       // The newest edge of a zone fades in, so you see it grow.
-      const edge = dist(h, clue) === age && age > 0;
+      const edge = !before.has(key(h)) && age > 0;
       ctx.fillStyle = `rgba(${CLUE[clue.type].color},${edge ? base * slow : base})`;
       hexPath(h, 0.96);
       ctx.fill();
@@ -316,7 +330,7 @@ function drawPlay(now) {
     });
   }
 
-  drawStars(showAll ? state.stars : mem.stars, now);
+  drawStars(showAll ? state.stars : mem.stars, now, showAll ? state.wrecks : mem.wrecks);
 
   // Your own rings, spreading the news of what you did.
   for (const loud of mem.ownLoud) {
@@ -325,7 +339,7 @@ function drawPlay(now) {
     const alpha = 0.5;
     if (rad > 2 * R + 1) continue;
     const c = center(loud);
-    ctx.strokeStyle = loud.type === 'decoy' ? `rgba(170,130,255,${alpha})` : `rgba(79,216,255,${alpha})`;
+    ctx.strokeStyle = `rgba(79,216,255,${alpha})`;
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 6]);
     ctx.lineDashOffset = -now / 60;
@@ -346,40 +360,42 @@ function drawPlay(now) {
     const pop = G.fresh.has(clue) ? 1 + 0.5 * (1 - slow) : 1;
     ctx.strokeStyle = `rgb(${style.color})`;
     ctx.lineWidth = 2;
-    hexPath(clue, 0.8 * pop);
-    ctx.stroke();
+    for (const h of clue.area || [clue]) {
+      hexPath(h, 0.8 * pop);
+      ctx.stroke();
+    }
     ctx.fillStyle = `rgb(${style.color})`;
     ctx.font = `700 ${Math.round(geo.size * 0.5)}px system-ui`;
     ctx.fillText(style.letter + age, c.x, c.y - geo.size * 0.48);
   }
 
-  // Your own decoys, and the one you have armed.
-  for (const loud of mem.ownLoud) {
-    const age = mem.turn - loud.turn;
-    if (loud.type !== 'decoy' || age > ZONE_MAX_AGE) continue;
-    const c = center(loud);
-    ctx.strokeStyle = 'rgb(170,130,255)';
-    ctx.lineWidth = 2;
-    hexPath(loud, 0.8);
-    ctx.stroke();
-    ctx.fillStyle = 'rgb(170,130,255)';
-    ctx.font = `700 ${Math.round(geo.size * 0.5)}px system-ui`;
-    ctx.fillText('D' + age, c.x, c.y - geo.size * 0.48);
+  // Probes that found nothing: those hexes were empty that turn.
+  for (const probe of mem.probes) {
+    const age = mem.turn - probe.turn;
+    if (probe.found || age > 1) continue;
+    ctx.strokeStyle = `rgba(120,230,170,${age ? 0.25 : 0.55})`;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([2, 4]);
+    for (const h of probe.area) {
+      hexPath(h, 0.8);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    const c = center(probe);
+    ctx.fillStyle = `rgba(120,230,170,${age ? 0.4 : 0.8})`;
+    ctx.font = `700 ${Math.round(geo.size * 0.42)}px system-ui`;
+    ctx.fillText('empty', c.x, c.y);
   }
-  if (G.decoy) {
-    const a = center(state.ships[0]);
-    const b = center(G.decoy);
-    ctx.strokeStyle = 'rgba(170,130,255,0.9)';
+  if (G.probe) {
+    ctx.strokeStyle = 'rgba(120,230,170,0.9)';
     ctx.lineWidth = 2;
     ctx.setLineDash([4, 5]);
     ctx.lineDashOffset = -now / 40;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+    for (const h of ball(G.probe, rules.BLAST_RADIUS, R)) {
+      hexPath(h, 0.86);
+      ctx.stroke();
+    }
     ctx.setLineDash([]);
-    hexPath(G.decoy, 0.85 + 0.05 * Math.sin(now / 200));
-    ctx.stroke();
   }
 
   // Where you can step, and what the selected hex would do.
@@ -427,19 +443,28 @@ function buildReplay() {
   const R = state.rules.BOARD_RADIUS;
   const stars = new Map(state.initialStars);
   const scorched = new Set();
-  const frames = [{ stars: new Map(stars), scorched: new Set() }];
+  const wrecks = new Set();
+  const frames = [{ stars: new Map(stars), scorched: new Set(), wrecks: new Set() }];
   for (const h of state.history) {
     h.actions.forEach((a, i) => {
       if (!a) return;
-      if (a.type === 'feed') stars.delete(key(h.positions[i]));
+      if (a.type === 'feed') {
+        stars.delete(key(h.positions[i]));
+        wrecks.delete(key(h.positions[i]));
+      }
       if (a.type === 'fire') {
         for (const b of ball(a, state.rules.BLAST_RADIUS, R)) {
           stars.delete(key(b));
+          wrecks.delete(key(b));
           scorched.add(key(b));
         }
       }
     });
-    frames.push({ stars: new Map(stars), scorched: new Set(scorched) });
+    for (const w of h.wrecks) {
+      stars.set(key(w), w.energy);
+      wrecks.add(key(w));
+    }
+    frames.push({ stars: new Map(stars), scorched: new Set(scorched), wrecks: new Set(wrecks) });
   }
   const won = state.ships[0].alive;
   // Negative start: the clock opens inside the final-result beat.
@@ -466,11 +491,9 @@ function drawReplay(now) {
       if (!a) return;
       const at = h.positions[i];
       if (a.type === 'feed') burst(at, '255,196,64', 150);
-      if (a.decoy) {
-        addFx('beam', { from: at, to: a.decoy, color: 'rgb(170,130,255)' }, 450, 150);
-        burst(a.decoy, '170,130,255', 300);
-      }
       if (a.type === 'fire') shot(at, a, SHIP_COLORS[i], 150);
+      if (a.type === 'jump') burst(a.from, CLUE.jump.color, 0);
+      if (a.probe) burst(a.probe, CLUE.probe.color, 150);
     });
   }
   if (holding && replay.lastTurn !== -1) {
@@ -480,7 +503,7 @@ function drawReplay(now) {
 
   const frame = replay.frames[p > 0.6 ? turn : turn - 1] || replay.frames[turn];
   drawBoard(frame.scorched);
-  drawStars(frame.stars, now);
+  drawStars(frame.stars, now, frame.wrecks);
 
   // Trails up to this moment.
   state.ships.forEach((ship, i) => {
@@ -561,35 +584,46 @@ function describe(h) {
 
   for (const clue of mem.clues) {
     const age = mem.turn - clue.turn;
-    if (key(clue) !== key(h) || age > ZONE_MAX_AGE) continue;
-    const reach = age === 0 ? 'It is still here.' : `It can be up to ${plural(age, 'hex')} from here now.`;
-    if (clue.type === 'feed') lines.push(`<b>F${age}</b> A ship fed on a star here ${ago(age)}, unless it was a decoy. ${reach}`);
-    if (clue.type === 'fire') lines.push(`<b>G${age}</b> A ship fired the Big Gun from here ${ago(age)}. ${reach}`);
+    if (age > ZONE_MAX_AGE || !(clue.area || [clue]).some((c) => key(c) === key(h))) continue;
+    const far = age + (clue.type === 'jump' ? rules.JUMP_RANGE : 0);
+    const here = clue.type === 'probe' ? 'in these hexes' : 'here';
+    const reach = far === 0 ? 'It is still there.' : `It can be up to ${plural(far, 'hex')} from here now.`;
+    if (clue.type === 'feed') lines.push(`<b>F${age}</b> A ship fed ${here} ${ago(age)}. ${reach}`);
+    if (clue.type === 'fire') lines.push(`<b>G${age}</b> A ship fired the Big Gun from ${here} ${ago(age)}. ${reach}`);
+    if (clue.type === 'jump') lines.push(`<b>J${age}</b> A ship jumped away from ${here} ${ago(age)}. ${reach}`);
+    if (clue.type === 'probe') lines.push(`<b>P${age}</b> Your probe found a ship ${here} ${ago(age)}. ${age ? `It can be up to ${plural(age, 'hex')} outside them now.` : ''}`);
     if (clue.type === 'blast') lines.push(`<b>B${age}</b> A blast landed here ${ago(age)}.`);
   }
   let zones = 0;
   for (const clue of mem.clues) {
     const age = mem.turn - clue.turn;
-    if (clue.type === 'blast' || age > ZONE_MAX_AGE || key(clue) === key(h)) continue;
-    if (dist(clue, h) <= age) zones++;
+    if (clue.type === 'blast' || age > ZONE_MAX_AGE || (clue.area || [clue]).some((c) => key(c) === key(h))) continue;
+    if (zoneOf(rules, clue, mem.turn).some((z) => key(z) === key(h))) zones++;
   }
   if (zones) lines.push(`Inside ${plural(zones, 'zone')}: a ship you heard could be here.`);
 
   const star = mem.stars.get(key(h));
-  if (star) lines.push(`Star. Feeding here gives ${star} energy, once.`);
+  if (star) lines.push(mem.wrecks.has(key(h))
+    ? `Wreck of a destroyed ship. Feeding here gives ${star} energy, once.`
+    : `Star. Feeding here gives ${star} energy, once.`);
+  for (const probe of mem.probes) {
+    if (!probe.found && mem.turn - probe.turn <= 1 && probe.area.some((c) => key(c) === key(h))) {
+      lines.push(`Your probe found no ship here ${ago(mem.turn - probe.turn)}.`);
+    }
+  }
   if (mem.scorched.has(key(h))) lines.push('Scorched by a blast. Still passable.');
 
   for (const loud of mem.ownLoud) {
     if (key(loud) === key(h) && mem.turn - loud.turn <= ZONE_MAX_AGE) {
-      const what = loud.type === 'feed' ? 'You fed here' : loud.type === 'fire' ? 'You fired from here' : '<b>D</b> Your decoy flared here';
-      const extra = loud.type === 'decoy' ? ' Others will think this star is eaten.' : '';
-      lines.push(`${what} ${ago(mem.turn - loud.turn)}. Its ring has travelled ${rules.RING_SPEED * (mem.turn - loud.turn)} hexes.${extra}`);
+      const what = loud.type === 'feed' ? 'You fed here' : loud.type === 'jump' ? 'You jumped from here' : 'You fired from here';
+      lines.push(`${what} ${ago(mem.turn - loud.turn)}. Its ring has travelled ${rules.RING_SPEED * (mem.turn - loud.turn)} hexes.`);
     }
   }
 
   if (d > 0) {
     let where = `${plural(d, 'hex')} from you`;
     if (d === 1) where += ' · you can move here';
+    else if (d <= rules.JUMP_RANGE) where += ' · you can jump here';
     else if (d <= rules.GUN_RANGE) where += ' · in gun range';
     else where += ' · out of gun range';
     lines.push(`<i>${where}</i>`);
@@ -623,11 +657,11 @@ function options() {
   const can = (type) => !G.over && me.energy >= actionCost(rules, type);
   const d = sel ? dist(me, sel) : -1;
   return {
-    move: can('move') && d === 1,
+    move: !G.over && d === 1, // always allowed: a ship that cannot pay for it starves
     fire: can('fire') && d > rules.BLAST_RADIUS && d <= rules.GUN_RANGE, // never inside your own blast
-    feed: can('feed') && mem.stars.has(key(me)),
-    decoy: !G.over && me.decoys > 0 && (!!G.decoy || (d >= 1 && d <= rules.DECOY_RANGE && mem.stars.has(key(sel)))),
-    wait: !G.over,
+    jump: can('jump') && d >= 2 && d <= rules.JUMP_RANGE,
+    probe: !G.over && (!!G.probe || (d >= 1 && d <= rules.GUN_RANGE && me.energy >= actionCost(rules, 'move') + rules.PROBE_COST)),
+    feed: !G.over && mem.stars.has(key(me)),
   };
 }
 
@@ -637,7 +671,7 @@ function refresh() {
   $('turn').textContent = state.turn;
   $('energy').textContent = Math.max(0, mem.me.energy);
   $('energy').classList.toggle('low', mem.me.energy <= 3);
-  $('alive').textContent = mem.aliveCount;
+  $('alive').textContent = G.over ? state.ships.filter((s) => s.alive).length : mem.aliveCount;
   $('debug').classList.toggle('on', showAll);
 
   const opt = options();
@@ -645,22 +679,22 @@ function refresh() {
   const star = mem.stars.get(key(mem.me));
   const d = sel ? dist(mem.me, sel) : -1;
   const notes = {
-    move: opt.move ? `−${actionCost(rules, 'move')} · silent` : 'tap a hex',
+    move: opt.move ? `−${actionCost(rules, 'move') + (G.probe ? rules.PROBE_COST : 0)} · silent` : G.probe ? 'tap next to you' : 'tap a hex',
+    jump: opt.jump ? `−${actionCost(rules, 'jump')} · loud` : `2–${rules.JUMP_RANGE} hexes`,
+    probe: G.probe ? 'armed · now move' : opt.probe ? `−${rules.PROBE_COST} · silent` : `range ${rules.GUN_RANGE}`,
     fire: opt.fire
       ? `−${actionCost(rules, 'fire')} · loud`
       : d > rules.GUN_RANGE ? 'out of range' : d >= 0 && d <= rules.BLAST_RADIUS ? 'too close' : `range ${rules.GUN_RANGE}`,
     feed: star ? `+${star - rules.HUNGER} · loud` : 'on a star',
-    decoy: G.decoy ? 'armed' : mem.me.decoys ? `${mem.me.decoys} left` : 'none left',
-    wait: `−${rules.HUNGER} · silent`,
   };
-  for (const id of ['move', 'fire', 'feed', 'decoy', 'wait']) {
+  for (const id of ['move', 'jump', 'probe', 'fire', 'feed']) {
     $(id).disabled = !opt[id];
     $(id).querySelector('small').textContent = notes[id];
   }
   $('move').classList.toggle('go', opt.move);
-  $('fire').classList.toggle('go', opt.fire && !opt.move);
+  $('fire').classList.toggle('go', opt.fire && !opt.move && !opt.jump && !G.probe);
+  $('probe').classList.toggle('armed', !!G.probe);
   $('feed').classList.toggle('go', opt.feed && !sel);
-  $('decoy').classList.toggle('armed', !!G.decoy);
 
   $('log').innerHTML = G.log.slice(0, 3).map((l) => `<div>${l}</div>`).join('');
   showTip();
@@ -670,8 +704,8 @@ function play(action) {
   if (G.over) return;
   const { state, mem, bots } = G;
   const was = { q: mem.me.q, r: mem.me.r };
-  if (G.decoy && (action.type === 'move' || action.type === 'wait')) action = { ...action, decoy: G.decoy };
-  G.decoy = null;
+  if (G.probe && action.type === 'move') action = { ...action, probe: G.probe };
+  G.probe = null;
   const actions = [action, ...bots.map((bot, i) => (state.ships[i + 1].alive ? bot.act() : null))];
   const obs = step(state, actions);
   bots.forEach((bot, i) => bot.observe(obs[i + 1]));
@@ -694,11 +728,16 @@ function play(action) {
     lines.push(mine.deaths ? 'You fired. A ship died this turn.' : 'You fired. Nobody died. They will hear it.');
     shot(mine.me, own, SHIP_COLORS[0]);
     if (mine.deaths) burst(own, '255,255,255', 400);
+    for (const w of own.wrecks || []) lines.push(`It left a wreck worth ${w.energy} energy.`);
   }
-  if (own.decoy) {
-    lines.push('Your decoy flared. To the others it looks like a ship fed there.');
-    addFx('beam', { from: was, to: own.decoy, color: 'rgb(170,130,255)' }, 450);
-    burst(own.decoy, '170,130,255', 150);
+  if (own.type === 'jump') {
+    lines.push('You jumped. They will hear where you left from, not where you landed.');
+    burst(own.from, CLUE.jump.color);
+  }
+  if (own.probe) {
+    lines.push(own.probe.found ? 'Your probe found a ship (P mark).' : 'Your probe found nothing there.');
+    addFx('beam', { from: was, to: own.probe, color: 'rgb(120,230,170)' }, 400);
+    burst(own.probe, CLUE.probe.color, 150);
   }
   for (const clue of mine.clues) {
     const d = dist(clue, mine.me);
@@ -706,7 +745,7 @@ function play(action) {
     const where = d === 0 ? 'on your hex' : `${plural(d, 'hex')} away`;
     const when = age === 0 ? 'this turn' : `${plural(age, 'turn')} ago`;
     if (clue.type === 'blast') {
-      lines.push(`A blast landed ${where}, ${when}.`);
+      lines.push(`A blast landed ${where}, ${when}.${(clue.wrecks || []).length ? ' It left a wreck.' : ''}`);
       addFx('blast', { h: clue }, 800, 100);
       if (d <= 3) addFx('flash', {}, 600, 100);
     } else {
@@ -722,6 +761,15 @@ function play(action) {
   G.selected = null;
   hover = null;
 
+  // You are gone, but the game is not: let the bots play it out, so the
+  // end screen can show how it finished.
+  if (!mine.me.alive) {
+    while (!state.over && state.turn < 300) {
+      const rest = [null, ...bots.map((bot, i) => (state.ships[i + 1].alive ? bot.act() : null))];
+      const seen = step(state, rest);
+      bots.forEach((bot, i) => bot.observe(seen[i + 1]));
+    }
+  }
   if (!mine.me.alive || state.over) finish();
   refresh();
 }
@@ -814,9 +862,12 @@ function finish() {
     if (s.alive) return `${name} survived with ${s.energy} energy.`;
     return `${name} ${s.cause === 'blast' ? 'was destroyed' : 'starved'} on turn ${s.diedTurn}.`;
   });
-  const fakes = state.rings.filter((r) => r.fake && r.by !== 0);
-  if (fakes.length) {
-    fate.push(`The bots lit ${plural(fakes.length, 'decoy')}: turn ${fakes.map((r) => r.turn).join(', ')}.`);
+
+  if (!me.alive && state.turn > me.diedTurn) {
+    const after = plural(state.turn - me.diedTurn, 'turn');
+    fate.push(state.winner === null
+      ? `The game ran ${after} more. Nobody survived.`
+      : `The game ran ${after} more. ${SHIP_NAMES[state.winner]} won on turn ${state.turn}.`);
   }
 
   const stat = (value, name) => `<div class="stat"><b>${value}</b>${name}</div>`;
@@ -845,12 +896,13 @@ function showRules() {
     <h2>How to play</h2>
     <ul>
       <li>You are the blue ship. Two bots are hidden on the map and play by the same rules. Last ship alive wins.</li>
-      <li>Every turn costs ${r.HUNGER} energy. Reach 0 and you starve. Only feeding on a star gives energy, and each star can be eaten once.</li>
-      <li><b>Move</b> and <b>Wait</b> are silent. <b>Feed</b> and <b>Fire</b> are loud: a ring spreads from your hex at ${r.RING_SPEED} hexes a turn, and whoever it reaches learns what happened and where, but not who.</li>
-      <li>When a ring reaches you, a marker appears (F fed, G gun fired from here, B blast landed here) with its age in turns. The shaded zone is where that ship could be by now. Point at or tap any hex to read what you know about it.</li>
+      <li>Every turn you must Move, Jump, Feed or Fire. You cannot stay still. Every turn costs ${r.HUNGER} energy whatever you do, and firing costs ${r.FIRE_COST} more. Reach 0 and you starve. Only feeding on a star gives energy, and each star can be eaten once.</li>
+      <li><b>Move</b> is silent. <b>Feed</b>, <b>Fire</b> and <b>Jump</b> are loud: a ring spreads from your hex at ${r.RING_SPEED} hexes a turn, and whoever it reaches learns what happened and where, but not who.</li>
+      <li>When a ring reaches you, a marker appears (F fed, G gun fired from here, B blast landed here, J jumped away from here) with its age in turns. The shaded zone is where that ship could be by now. Point at or tap any hex to read what you know about it.</li>
       <li><b>Fire</b> reaches ${r.GUN_RANGE} hexes and destroys the target hex and its neighbours, including stars. It lands this turn, after everyone has moved.</li>
-      <li><b>Decoy</b>: tap a star within ${r.DECOY_RANGE} hexes, tap Decoy to arm it, then Move or Wait. The star flares and sends a ring exactly like a Feed, but the star is still there. You carry ${r.DECOYS}, and so does each bot, so an F marker is not always a ship.</li>
-      <li>You only learn a ship is gone from the "Ships alive" count.</li>
+      <li><b>Jump</b> takes you 2 to ${r.JUMP_RANGE} hexes in one turn for ${r.JUMP_COST} extra energy. Others hear where you left from, not where you landed.</li>
+      <li><b>Probe</b>: tap a hex in gun range, tap Probe to arm it, then Move. For ${r.PROBE_COST} extra energy you learn whether a ship is on that hex or its neighbours. Nobody hears it.</li>
+      <li>A destroyed ship leaves a <b>wreck</b>: a grey star holding its energy. Everyone who hears the blast learns where it is.</li>
     </ul>
     <button id="close">Close</button>`;
   openSheet(false);
@@ -894,12 +946,12 @@ canvas.addEventListener('pointerleave', () => {
 $('move').onclick = () => play({ type: 'move', ...G.selected });
 $('fire').onclick = () => play({ type: 'fire', ...G.selected });
 $('feed').onclick = () => play({ type: 'feed' });
-$('decoy').onclick = () => {
-  G.decoy = G.decoy ? null : G.selected;
+$('jump').onclick = () => play({ type: 'jump', ...G.selected });
+$('probe').onclick = () => {
+  G.probe = G.probe ? null : G.selected;
   G.selected = null;
   refresh();
 };
-$('wait').onclick = () => play({ type: 'wait' });
 $('help').onclick = showRules;
 $('debug').onclick = () => {
   showAll = !showAll;

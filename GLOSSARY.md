@@ -18,6 +18,10 @@ _Avoid_: AI, enemy, opponent, other player
 A hex that holds energy a ship can feed on, exactly once.
 _Avoid_: Solar system, planet, system
 
+**Wreck**:
+What a ship destroyed by a blast leaves behind: a star on its hex holding the energy it carried.
+_Avoid_: Debris, corpse, loot
+
 **Energy**:
 The one resource; a ship spends it to exist, move and fire, and gains it only by feeding.
 _Avoid_: Mass, resources, fuel
@@ -25,11 +29,19 @@ _Avoid_: Mass, resources, fuel
 ### Actions
 
 **Turn**:
-One round in which every surviving ship secretly chooses one action and all actions resolve at once.
+One round in which every surviving ship must secretly choose one action (Move, Jump, Feed or Fire) and all actions resolve at once. A ship cannot stay still.
 _Avoid_: Round, generation
 
 **Move**:
 A ship's silent step to an adjacent hex.
+
+**Jump**:
+A ship's loud leap of two or more hexes in one turn; its ring starts at the hex it left.
+_Avoid_: Dash, warp, fast move
+
+**Probe**:
+A silent look at a target hex and its six neighbours, sent alongside a Move; it tells only the ship that sent it whether another ship is there.
+_Avoid_: Scan, ping, sonar
 
 **Feed**:
 A ship consuming the star on its own hex, gaining its energy and removing the star for good.
@@ -46,22 +58,14 @@ _Avoid_: Planet killer, weapon
 **Blast**:
 The seven hexes destroyed by one firing of the Big Gun.
 
-**Decoy**:
-A flare lit on a nearby star alongside a Move or a Wait; it sends a ring identical to a Feed's, but the star survives. Each ship carries a small fixed number.
-_Avoid_: Flare, fake, bluff, ping
-
-**Wait**:
-Spending a turn doing nothing; silent.
-_Avoid_: Pass, skip
-
 ### Information
 
 **Ring**:
-The expanding signal left by a loud action; when it reaches a ship, that ship learns what happened and where, but not who did it. A Fire leaves two (one at the firing ship, one at the centre of its blast), and a Decoy's ring starts at the star, not the ship.
+The expanding signal left by a loud action; when it reaches a ship, that ship learns what happened and where, but not who did it. A Fire leaves two (one at the firing ship, one at the centre of its blast), and a Jump's starts where the ship left.
 _Avoid_: Information ring, beacon, signal
 
 **Clue**:
-What a ship knows once a ring has reached it: an action, a hex, and the turn it happened. A clue can be false if the ring came from a decoy.
+What a ship knows once a ring has reached it: an action, a hex, and the turn it happened.
 _Avoid_: Event, sighting
 
 **Zone**:
@@ -73,10 +77,10 @@ Describes a hex that has been inside a blast; it stays passable.
 _Avoid_: Destroyed hex
 
 **Loud**:
-Describes an action that produces a ring from the ship's own hex (Feed, Fire).
+Describes an action that produces a ring (Feed, Fire, Jump).
 
 **Silent**:
-Describes an action that produces no ring (Move).
+Describes an action that produces no ring (Move, Probe).
 
 **Hunger**:
 The energy every ship loses each turn simply by existing.

@@ -7,11 +7,11 @@
 
 import { key, unkey, dist, ball, neighbors, boardHexes } from './hex.js';
 import { Memory } from './memory.js';
-import { actionCost } from './rules.js';
+import { actionCost, zoneOf } from './rules.js';
 
 export class Bot {
   constructor(view, rng, options = {}) {
-    this.neverDecoy = !!options.neverDecoy; // used by the simulator to measure what decoys are worth
+    this.no = options.no || {}; // e.g. { probe: true }: used by the simulator to measure what an action is worth
     this.mem = new Memory(view);
     this.rng = rng;
     this.rules = view.rules;
@@ -24,9 +24,8 @@ export class Bot {
     for (let i = 0; i < view.aliveCount - 1; i++) this.tracks.push(new Set(far));
     // A little personality, fixed for the game.
     this.fireLine = 0.26 + rng() * 0.1; // odds needed before taking a shot
-    this.hungerLine = 5 + rng.int(3); // feed when energy is at or below this
-    this.justFed = false;
-    this.claimed = new Map(); // stars a ring said were eaten. A decoy says the same, so they may still be there
+    this.probeLine = this.fireLine * 0.45; // odds worth a probe first
+    this.justLoud = false; // my last action gave my position away
     this.goal = null;
   }
 
@@ -65,13 +64,7 @@ export class Bot {
   }
 
   observe(obs) {
-    for (const clue of obs.clues) {
-      const k = key(clue);
-      if (clue.type === 'feed' && this.mem.stars.has(k)) this.claimed.set(k, this.mem.stars.get(k));
-    }
     this.mem.observe(obs);
-    this.claimed.delete(key(obs.me)); // I can see this hex for myself
-    for (const k of [...this.claimed.keys()]) if (this.mem.scorched.has(k)) this.claimed.delete(k);
     if (!obs.me.alive) return;
     const rules = this.rules;
     const t = obs.turn;
@@ -111,10 +104,16 @@ export class Bot {
 
     for (const clue of obs.clues) {
       if (clue.type === 'blast') continue; // a blast site says nothing about where its shooter is
-      this.assign(ball(clue, t - clue.turn, this.R));
+      this.assign(zoneOf(rules, clue, t));
     }
 
-    this.justFed = !!obs.own && obs.own.type === 'feed';
+    // My probe: either a ship is in those hexes, or none is.
+    if (obs.own && obs.own.probe) {
+      const looked = ball(obs.own.probe, rules.BLAST_RADIUS, this.R);
+      if (obs.own.probe.found) this.assign(looked);
+      else for (const track of this.tracks) for (const h of looked) track.delete(key(h));
+    }
+    this.justLoud = !!obs.own && obs.own.type === 'feed' && this.rng() < 0.5; // jump clear after about half my meals
 
     this.tracks = this.tracks.map((track) => (track.size ? track : new Set(this.allKeys)));
   }
@@ -166,6 +165,13 @@ export class Bot {
   }
 
   act() {
+    this.probe = null;
+    const a = this.choose();
+    // A probe rides along with whatever Move I was going to make anyway.
+    return a.type === 'move' && this.probe ? { ...a, probe: this.probe } : a;
+  }
+
+  choose() {
     const rules = this.rules;
     const me = this.mem.me;
     const E = me.energy;
@@ -187,27 +193,19 @@ export class Bot {
           const h = this.rng.pick(shot.options);
           return { type: 'fire', q: h.q, r: h.r };
         }
+        // Not sure enough to shoot, but close: look first. A probe is silent.
+        if (!this.no.probe && shot.odds >= this.probeLine && E - rules.PROBE_COST >= nearest * moveCost + fireCost) {
+          this.probe = this.rng.pick(shot.options);
+        }
       }
     }
 
-    // 2. Eat when hungry. Feeding is loud, so not before.
-    if (onStar && E <= this.hungerLine) return { type: 'feed' };
+    // 2. Eat. A ship cannot sit still, so leaving a star uneaten only costs
+    // energy and risks losing it to someone else.
+    if (onStar) return { type: 'feed' };
 
-    // 3. Having just fed (and so given myself away), flare another star nearby
-    // as I leave, so the others have two places to look. They will also think
-    // that star is eaten.
-    let decoy = null;
-    if (!this.neverDecoy && me.decoys > 0 && this.justFed && this.rng() < 0.6) {
-      const options = stars
-        .filter((s) => dist(s, me) >= 2 && dist(s, me) <= rules.DECOY_RANGE)
-        .sort((a, b) => a.energy - b.energy);
-      if (options.length) decoy = { q: options[0].q, r: options[0].r };
-    }
-    const withDecoy = (action) => (decoy ? { ...action, decoy } : action);
-
-    // 4. Head for food: close, rich, and away from where others might be.
+    // 3. Head for food: close, rich, and away from where others might be.
     if (stars.length) {
-      if (onStar) return withDecoy({ type: 'wait' }); // sit quietly on dinner until hungry
       let goal = null;
       let bestScore = Infinity;
       for (const s of stars) {
@@ -221,19 +219,36 @@ export class Bot {
         }
       }
       this.goal = goal;
-      return withDecoy(this.stepToward(goal));
+      // Having just given myself away, jump clear. The jump is heard too, but
+      // only from the hex they already know about.
+      if (!this.no.jump && this.justLoud && dist(goal, me) >= 2 && E - actionCost(rules, 'jump') >= 4) {
+        let best = [];
+        let bestD = Infinity;
+        for (const h of ball(me, rules.JUMP_RANGE, this.R)) {
+          if (dist(h, me) < 2) continue;
+          const d = dist(h, goal);
+          if (d < bestD) {
+            bestD = d;
+            best = [h];
+          } else if (d === bestD) best.push(h);
+        }
+        const h = this.rng.pick(best);
+        return { type: 'jump', q: h.q, r: h.r };
+      }
+      return this.stepToward(goal);
     }
 
-    // 5. No food that I know of. Check a star I only heard was eaten: it may
-    // have been a decoy.
-    let doubt = null;
-    for (const k of this.claimed.keys()) {
-      const h = unkey(k);
-      if (E - dist(h, me) * moveCost >= 1 && (!doubt || dist(h, me) < dist(doubt, me))) doubt = h;
+    // 4. Nothing left to eat. Keep moving, away from where the others might be.
+    let best = [];
+    let least = Infinity;
+    for (const n of neighbors(me, this.R)) {
+      const d = this.danger(n);
+      if (d < least - 1e-9) {
+        least = d;
+        best = [n];
+      } else if (Math.abs(d - least) < 1e-9) best.push(n);
     }
-    if (doubt) return this.stepToward(doubt);
-
-    // 6. Nothing left anywhere. Save energy and outlast them.
-    return { type: 'wait' };
+    const n = this.rng.pick(best);
+    return { type: 'move', q: n.q, r: n.r };
   }
 }
