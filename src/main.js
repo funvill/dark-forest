@@ -5,11 +5,12 @@
 import { SIZES, createGame, setupView, startHexes, place, initialView, step, actionCost, zoneOf, blastHexes } from './rules.js';
 import { Bot, pickStart } from './bot.js';
 import { Memory } from './memory.js';
+import { encodeGame, rebuildGame } from './code.js';
 import { VERSION, BUILD } from './version.js';
 import { key, unkey, dist, neighbors, boardHexes, onBoard, makeRng } from './hex.js';
 
 const $ = (id) => document.getElementById(id);
-$('ver').textContent = `Dark Forest v${VERSION} · ${BUILD}`;
+$('ver').innerHTML = `Dark Forest v${VERSION} · ${BUILD} · <u>About</u>`;
 const canvas = $('c');
 const ctx = canvas.getContext('2d');
 const SQ3 = Math.sqrt(3);
@@ -38,6 +39,13 @@ const backdrop = Array.from({ length: 70 }, (_, i) => {
   const r = makeRng(i + 1);
   return { x: r(), y: r(), s: 0.4 + r() * 1.1, p: r() * TAU };
 });
+
+// What the board is drawn from: what you know now, or what you knew on the
+// turn you are looking back at.
+const seen = () => (G.review ? G.review.mem : G.mem);
+
+// A short name for a hex, so a message can say where something happened.
+const tileName = (h, R) => String.fromCharCode(65 + h.q + R) + (h.r + R + 1);
 
 const ease = (t) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : word.endsWith('x') ? 'es' : 's'}`;
@@ -74,24 +82,56 @@ function newGame(size) {
     from: null, // where the player's ship is sliding from
     fresh: new Set(), // clues that arrived this turn
     replay: null,
+    viewing: false, // 'saved' or 'shared' while watching a finished game
+    review: null, // { turn, mem } while looking back at an earlier turn of this game
+    obsLog: [], // everything you were told, turn by turn, so any turn can be shown again
+    toasts: [], // what other ships have given away, newest first
   };
   fx = [];
   hover = null;
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  $('replay').innerHTML = '';
+  renderToasts();
   closeSheet();
   resize();
+  refresh();
+}
+
+// Watch a finished game again, from its code.
+function viewGame(code, how) {
+  let built;
+  try {
+    built = rebuildGame(code);
+  } catch (e) {
+    G.log = [e.message, ...G.log];
+    refresh();
+    return;
+  }
+  G = {
+    state: built.state, seed: built.state.seed, size: built.size, code,
+    viewing: how, placing: false, starts: new Set(), mem: null, bots: [], selected: null, log: [],
+    over: false, turnAt: 0, from: null, fresh: new Set(), replay: null, review: null, obsLog: [], toasts: [],
+  };
+  fx = [];
+  hover = null;
+  renderToasts();
+  resize();
+  finish();
   refresh();
 }
 
 function begin(h) {
   const { state, seed } = G;
   place(state, [h, ...state.ships.slice(1).map((s) => pickStart(setupView(state), makeRng(seed + s.id * 57)))]);
-  G.mem = new Memory(initialView(state, 0));
+  G.view0 = initialView(state, 0);
+  G.mem = new Memory(G.view0);
   G.bots = state.ships.slice(1).map((s) => new Bot(initialView(state, s.id), makeRng(seed + s.id * 101)));
   G.placing = false;
   G.selected = null;
   G.log = ['You are the blue ship. Feed on stars to live. Everything loud gives you away.'];
   burst(h, '79,216,255');
   refresh();
+  resize(); // the size buttons have gone, so the board has more room
 }
 
 // ---------- geometry ----------
@@ -621,14 +661,17 @@ function drawPlacing(now) {
 }
 
 function drawPlay(now) {
-  const { state, mem } = G;
+  const { state } = G;
+  if (G.review) tickReview(now);
+  const mem = seen();
   const rules = state.rules;
   const R = rules.BOARD_RADIUS;
-  const t = ease((now - G.turnAt) / MOVE_MS); // progress of this turn's animation
-  const slow = ease((now - G.turnAt) / 700);
+  const all = showAll && !G.review; // looking back shows only what you knew
+  const t = G.review ? 1 : ease((now - G.turnAt) / MOVE_MS); // progress of this turn's animation
+  const slow = G.review ? 1 : ease((now - G.turnAt) / 700);
 
-  const scorched = showAll ? state.scorched : mem.scorched;
-  drawBoard(scorched, showAll ? state.burnt : mem.burnt, now);
+  const scorched = all ? state.scorched : mem.scorched;
+  drawBoard(scorched, all ? state.burnt : mem.burnt, now);
 
   // Zones: where the ship behind each clue could be by now.
   for (const clue of mem.clues) {
@@ -647,7 +690,7 @@ function drawPlay(now) {
   }
 
   // Show all: each bot's idea of where the other ships are.
-  if (showAll) {
+  if (all) {
     G.bots.forEach((bot, i) => {
       if (!state.ships[i + 1].alive) return;
       ctx.fillStyle = SHIP_COLORS[i + 1];
@@ -665,12 +708,12 @@ function drawPlay(now) {
     });
   }
 
-  drawStars(showAll ? state.stars : mem.stars, now, showAll ? state.wrecks : mem.wrecks);
+  drawStars(all ? state.stars : mem.stars, now, all ? state.wrecks : mem.wrecks);
 
   // Stars on their way back, with the turns left.
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  for (const [k, due] of showAll ? state.regrow : mem.regrow) {
+  for (const [k, due] of all ? state.regrow : mem.regrow) {
     const c = center(unkey(k));
     ctx.strokeStyle = 'rgba(255,226,122,0.45)';
     ctx.lineWidth = 1.5;
@@ -704,25 +747,31 @@ function drawPlay(now) {
   // Clue markers: what happened, and how many turns ago.
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  const stacked = new Map(); // how many markers each hex already has
   for (const clue of mem.clues) {
     const age = mem.turn - clue.turn;
     if (age > ZONE_MAX_AGE) continue;
     const c = center(clue);
     const style = CLUE[clue.type];
-    const pop = G.fresh.has(clue) ? 1 + 0.5 * (1 - slow) : 1;
+    const pop = !G.review && G.fresh.has(clue) ? 1 + 0.5 * (1 - slow) : 1;
+    // Several things can have happened on one hex: each label takes the next
+    // place round the hex, starting at the top, so they never sit on each other.
+    const nth = stacked.get(key(clue)) || 0;
+    stacked.set(key(clue), nth + 1);
+    const turnBy = -Math.PI / 2 + nth * (Math.PI / 3);
     ctx.strokeStyle = `rgb(${style.color})`;
     ctx.lineWidth = 2;
     hexPath(clue, 0.8 * pop);
     ctx.stroke();
     ctx.fillStyle = `rgb(${style.color})`;
     ctx.font = `700 ${Math.round(geo.size * 0.5)}px system-ui`;
-    ctx.fillText(style.letter + age, c.x, c.y - geo.size * 0.48);
+    ctx.fillText(style.letter + age, c.x + Math.cos(turnBy) * geo.size * 0.52, c.y + Math.sin(turnBy) * geo.size * 0.52);
   }
 
   // Where you can step, and what the selected hex would do.
-  const me = state.ships[0];
+  const me = G.review ? mem.me : state.ships[0];
   const pulse = 0.22 + 0.1 * Math.sin(now / 350);
-  for (const n of neighbors(me, R)) {
+  for (const n of G.review ? [] : neighbors(me, R)) {
     if (scorched.has(key(n))) continue;
     hexPath(n, 0.9);
     ctx.strokeStyle = `rgba(79,216,255,${pulse})`;
@@ -755,10 +804,24 @@ function drawPlay(now) {
     ctx.stroke();
   }
 
+  if (G.review) {
+    // Drawn like the replay at the end of a game: your path, your shots,
+    // your ship sliding along. The other ships stay hidden.
+    const r = G.review;
+    drawPath(0, r.turn, r.p);
+    for (let n = 1; n <= r.turn; n++) {
+      const did = state.history[n - 1].actions[0];
+      if (did && did.type === 'fire') drawShotLine(positionAt(0, n), did, SHIP_COLORS[0]);
+    }
+    const facing = turnToward(facingAt(0, r.turn - 1), facingAt(0, r.turn), Math.min(1, r.p * 2));
+    drawShip(between(positionAt(0, r.turn - 1), positionAt(0, r.turn), r.p), SHIP_COLORS[0], true, 1, facing);
+    label(`Replay · turn ${r.turn} of ${state.turn}${r.playing ? '' : ' · paused'}`);
+    return;
+  }
   state.ships.forEach((ship, i) => {
     const facing = turnToward(facingAt(i, state.turn - 1), facingAt(i, state.turn), t);
     if (i === 0) drawShip(G.from ? between(G.from, ship, t) : center(ship), SHIP_COLORS[0], true, 1, facing);
-    else if (showAll) drawShip(center(ship), SHIP_COLORS[i], ship.alive, 1, facing);
+    else if (all) drawShip(center(ship), SHIP_COLORS[i], ship.alive, 1, facing);
   });
 }
 
@@ -803,6 +866,54 @@ function buildReplay() {
   showReplayControls();
 }
 
+// Ship `i`'s path up to `turn`, the last step drawn as far as `p`. A jump is a double line.
+function drawPath(i, turn, p) {
+  const { state } = G;
+  const off = (i - 1) * geo.size * 0.14;
+  ctx.lineCap = 'round';
+  for (let n = 1; n <= turn; n++) {
+    const a = center(positionAt(i, n - 1));
+    const b = n === turn ? between(positionAt(i, n - 1), positionAt(i, n), p) : center(positionAt(i, n));
+    const did = state.history[n - 1].actions[i];
+    const jump = !!did && did.type === 'jump';
+    const line = () => {
+      ctx.beginPath();
+      ctx.moveTo(a.x + off, a.y + off);
+      ctx.lineTo(b.x + off, b.y + off);
+      ctx.stroke();
+    };
+    ctx.globalAlpha = 0.7;
+    ctx.strokeStyle = SHIP_COLORS[i];
+    ctx.lineWidth = jump ? 8 : 3;
+    line();
+    if (jump) {
+      // Hollow out the middle, leaving two lines.
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#0a101a';
+      ctx.lineWidth = 3;
+      line();
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.lineCap = 'butt';
+}
+
+// A shot, as the replay marks it: a dashed line from the gun to a ring on its target.
+function drawShotLine(from, target, color) {
+  const a = center(from);
+  const b = center(target);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([3, 5]);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  hexPath(target, 0.5);
+  ctx.stroke();
+}
+
 const positionAt = (i, turn) =>
   turn === 0 ? { ...G.state.ships[i].path[0], alive: true } : G.state.history[turn - 1].positions[i];
 
@@ -838,53 +949,13 @@ function drawReplay(now) {
   drawBoard(frame.scorched, frame.burnt, now);
   drawStars(frame.stars, now, frame.wrecks);
 
-  // Paths up to this moment. A jump is drawn as a double line.
-  ctx.lineCap = 'round';
-  state.ships.forEach((ship, i) => {
-    const off = (i - 1) * geo.size * 0.14;
-    for (let n = 1; n <= turn; n++) {
-      const a = center(positionAt(i, n - 1));
-      const b = n === turn ? between(positionAt(i, n - 1), positionAt(i, n), p) : center(positionAt(i, n));
-      const did = state.history[n - 1].actions[i];
-      const jump = !!did && did.type === 'jump';
-      const line = () => {
-        ctx.beginPath();
-        ctx.moveTo(a.x + off, a.y + off);
-        ctx.lineTo(b.x + off, b.y + off);
-        ctx.stroke();
-      };
-      ctx.globalAlpha = 0.7;
-      ctx.strokeStyle = SHIP_COLORS[i];
-      ctx.lineWidth = jump ? 8 : 3;
-      line();
-      if (jump) {
-        // Hollow out the middle, leaving two lines.
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = '#0a101a';
-        ctx.lineWidth = 3;
-        line();
-      }
-    }
-    ctx.globalAlpha = 1;
-  });
-  ctx.lineCap = 'butt';
+  // Paths up to this moment.
+  state.ships.forEach((ship, i) => drawPath(i, turn, p));
 
   // On the final beat, show every shot that was taken.
   if (holding) {
     for (const ring of state.rings) {
-      if (ring.type !== 'fire') continue;
-      const a = center(ring);
-      const b = center(ring.target);
-      ctx.strokeStyle = SHIP_COLORS[ring.by];
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([3, 5]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      hexPath(ring.target, 0.5);
-      ctx.stroke();
+      if (ring.type === 'fire') drawShotLine(ring, ring.target, SHIP_COLORS[ring.by]);
     }
   }
 
@@ -906,6 +977,101 @@ function drawReplay(now) {
   });
 
   label(holding ? `Final result · turn ${turns}` : `Replay · turn ${turn} of ${turns}${replay.playing ? '' : ' · paused'}`);
+}
+
+// ---------- looking back during a game ----------
+
+// What you knew at the end of turn `k`.
+function memAt(k) {
+  const mem = new Memory(G.view0);
+  for (let i = 0; i < k; i++) mem.observe(G.obsLog[i]);
+  return mem;
+}
+
+// Replay the game so far, as you saw it. Starts at turn `k`, running or paused.
+function review(k, playing) {
+  if (G.over || G.placing || !G.obsLog.length) return;
+  k = Math.max(1, Math.min(G.obsLog.length, k));
+  G.review = {
+    turn: k, mem: memAt(k), p: playing ? 0 : 1,
+    clock: playing ? (k - 1) * REPLAY_STEP_MS : k * REPLAY_STEP_MS - 1,
+    last: performance.now(), playing, speed: 1,
+  };
+  G.selected = null;
+  hover = null;
+  fx = []; // effects from the live turn do not belong in the replay
+  showReviewControls();
+  refresh();
+}
+
+// Moves the replay's clock on, and loads what you knew on the turn it has reached.
+function tickReview(now) {
+  const r = G.review;
+  const turns = G.obsLog.length;
+  const cycle = turns * REPLAY_STEP_MS + REPLAY_HOLD_MS;
+  if (r.playing) r.clock = (r.clock + Math.min(100, now - r.last) * r.speed) % cycle;
+  r.last = now;
+  const holding = r.clock >= turns * REPLAY_STEP_MS;
+  const turn = holding ? turns : Math.floor(r.clock / REPLAY_STEP_MS) + 1;
+  r.p = holding ? 1 : ease((r.clock % REPLAY_STEP_MS) / (REPLAY_STEP_MS * 0.6));
+  if (turn !== r.turn) {
+    r.turn = turn;
+    r.mem = memAt(turn);
+    refresh();
+  }
+}
+
+// The same controls as the replay at the end of a game, and a way back.
+function showReviewControls() {
+  const r = G.review;
+  $('replay').innerHTML = `
+    <button id="rback" title="Back one turn">&#9664;&#9664;</button>
+    <button id="rplay" title="Pause or play">${r.playing ? '&#10073;&#10073;' : '&#9654;'}</button>
+    <button id="rnext" title="Forward one turn">&#9654;&#9654;</button>
+    <button id="rspeed" title="Speed">${r.speed}&times;</button>
+    <button id="rlive" title="Return to the game">Back to now</button>`;
+  const turns = G.obsLog.length;
+  const stepBy = (n) => {
+    // Read the turn off the clock, so quick taps each move one turn.
+    const at = Math.min(turns, Math.floor(r.clock / REPLAY_STEP_MS) + 1);
+    const to = ((at + n - 1 + turns) % turns) + 1;
+    r.clock = to * REPLAY_STEP_MS - 1;
+    r.playing = false;
+    showReviewControls();
+  };
+  $('rback').onclick = () => stepBy(-1);
+  $('rnext').onclick = () => stepBy(1);
+  $('rplay').onclick = () => {
+    r.playing = !r.playing;
+    showReviewControls();
+  };
+  $('rspeed').onclick = () => {
+    r.speed = REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(r.speed) + 1) % REPLAY_SPEEDS.length];
+    showReviewControls();
+  };
+  $('rlive').onclick = endReview;
+}
+
+function endReview() {
+  G.review = null;
+  $('replay').innerHTML = '';
+  refresh();
+}
+
+// ---------- what other ships have given away ----------
+
+function renderToasts() {
+  const R = G.state.rules.BOARD_RADIUS;
+  $('toasts').innerHTML = G.toasts.slice(0, 3).map((t, i) =>
+    `<div class="toast t${i}" data-i="${i}" style="--c: rgb(${CLUE[t.type].color})"><b>Turn ${t.turn}</b> · tile ${tileName(t, R)} · ${t.text}</div>`).join('');
+  $('toasts').querySelectorAll('.toast').forEach((el) => {
+    el.onclick = () => {
+      const t = G.toasts[Number(el.dataset.i)];
+      review(t.heard, false); // paused on the turn you learned it
+      G.selected = { q: t.q, r: t.r };
+      refresh();
+    };
+  });
 }
 
 // The replay's controls: step back, pause or play, step forward, speed.
@@ -961,7 +1127,8 @@ function frame(now) {
 // ---------- what a hex means (hover on desktop, tap on a phone) ----------
 
 function describe(h) {
-  const { mem, state } = G;
+  const { state } = G;
+  const mem = seen();
   const rules = state.rules;
   if (G.placing) {
     const lines = [];
@@ -1020,8 +1187,8 @@ function describe(h) {
     if (d === 1 && !blocked) where += ' · you can move here';
     else if (d <= rules.JUMP_RANGE && !blocked) where += mem.lastJump === mem.turn ? ' · jump is recharging' : ' · you can jump here';
     where += d <= rules.GUN_RANGE ? ' · in gun range' : ' · out of gun range';
-    lines.push(`<i>${where}</i>`);
-  }
+    lines.push(`<i>Tile ${tileName(h, rules.BOARD_RADIUS)} · ${where}</i>`);
+  } else lines.push(`<i>Tile ${tileName(h, rules.BOARD_RADIUS)}</i>`);
   return lines;
 }
 
@@ -1044,10 +1211,12 @@ function showTip() {
 // ---------- the action bar ----------
 
 function options() {
-  const { state, mem } = G;
+  const { state } = G;
+  const mem = seen();
   const rules = state.rules;
   const sel = G.selected;
   if (G.placing) return { move: !!sel && G.starts.has(key(sel)), fire: false, jump: false, feed: false };
+  if (G.review || G.viewing) return { move: false, fire: false, jump: false, feed: false }; // only looking
   const me = mem.me;
   const open = !!sel && !mem.scorched.has(key(sel)); // a destroyed hex cannot be entered
   const can = (type) => !G.over && me.energy >= actionCost(rules, type);
@@ -1061,10 +1230,20 @@ function options() {
 }
 
 function refresh() {
-  const { state, mem } = G;
+  const { state } = G;
+  const mem = seen();
   const rules = state.rules;
-  $('turn').textContent = state.turn;
+  $('turn').textContent = G.review ? G.review.turn : state.turn;
   $('debug').classList.toggle('on', showAll);
+  document.body.classList.toggle('reviewing', !!G.review);
+  $('review').disabled = !!G.placing || G.over || state.turn === 0;
+  $('review').classList.toggle('on', !!G.review);
+  if (G.viewing) {
+    $('energy').textContent = Math.max(0, state.ships[0].energy);
+    $('alive').textContent = state.ships.filter((s) => s.alive).length;
+    document.body.classList.remove('placing');
+    return;
+  }
   document.body.classList.toggle('placing', !!G.placing);
   document.querySelectorAll('#sizes button').forEach((b, i) => b.classList.toggle('on', i === G.size));
   if (G.placing) {
@@ -1113,13 +1292,14 @@ function refresh() {
 }
 
 function play(action) {
-  if (G.over) return;
+  if (G.over || G.review) return;
   const { state, mem, bots } = G;
   const was = { q: mem.me.q, r: mem.me.r };
   const actions = [action, ...bots.map((bot, i) => (state.ships[i + 1].alive ? bot.act() : null))];
   const obs = step(state, actions);
   bots.forEach((bot, i) => bot.observe(obs[i + 1]));
   const mine = obs[0];
+  G.obsLog.push(mine);
   const before = mem.aliveCount;
   const news = mem.observe(mine);
   G.fresh = new Set(news);
@@ -1128,6 +1308,8 @@ function play(action) {
 
   const lines = [];
   const own = mine.own;
+  // Everything another ship gives away also goes on the list at the top of the board.
+  const toast = (clue, text) => G.toasts.unshift({ type: clue.type, q: clue.q, r: clue.r, turn: clue.turn, heard: mine.turn, text });
   if (own.blocked) lines.push('That hex has been destroyed. You could not enter it and lost the turn.');
   if (own.type === 'feed') {
     lines.push(`You fed and gained ${own.gained}. Your ring is spreading.`);
@@ -1150,6 +1332,7 @@ function play(action) {
     const where = 'on your hex';
     lines.push(age === 0 ? `A ship is ${where} right now.` : `You found a trail ${where}: a ship stood there ${plural(age, 'turn')} ago.`);
     burst(clue, CLUE.trail.color, 200);
+    toast(clue, 'a trail: a ship stood here');
   }
   for (const clue of mine.clues) {
     const d = dist(clue, mine.me);
@@ -1160,11 +1343,14 @@ function play(action) {
       lines.push(`A blast landed ${where}, ${when}.${(clue.wrecks || []).length ? ' It left a wreck.' : ''}`);
       ruin(clue.blast, 100, d <= 4);
       if (d <= 3) addFx('flash', {}, 600, 100);
+      toast(clue, 'a blast landed here');
     } else {
       lines.push(`Someone ${CLUE[clue.type].did} ${d === 0 || clue.type === 'feed' ? where : 'from ' + where}, ${when}.`);
       burst(clue, CLUE[clue.type].color, 100);
+      toast(clue, { feed: 'a ship fed here', fire: 'the Big Gun was fired from here', jump: 'a ship jumped away from here' }[clue.type]);
     }
   }
+  renderToasts();
   if (mine.aliveCount < before && mine.me.alive && own.type !== 'fire') {
     lines.push(`A ship was lost. ${plural(mine.aliveCount, 'ship')} left.`);
   }
@@ -1202,11 +1388,67 @@ function closeSheet() {
 
 // ---------- end of game ----------
 
-function record(won) {
+function readRecord() {
   let s = { games: 0, wins: 0, streak: 0, best: 0 };
   try {
     s = { ...s, ...JSON.parse(localStorage.getItem('darkforest.record') || '{}') };
   } catch { /* first game, or storage unavailable */ }
+  return s;
+}
+
+// Every finished game is kept on this device, newest first, with the code that replays it.
+const GAMES_KEPT = 100;
+function readGames() {
+  try {
+    const list = JSON.parse(localStorage.getItem('darkforest.games') || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGame(entry) {
+  try {
+    localStorage.setItem('darkforest.games', JSON.stringify([entry, ...readGames()].slice(0, GAMES_KEPT)));
+  } catch { /* storage unavailable or full: this game just won't be kept */ }
+}
+
+async function share() {
+  const url = `${location.origin}${location.pathname}#g=${G.code || encodeGame(G.state, G.size)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    $('share').textContent = 'Link copied';
+  } catch {
+    window.prompt('Copy this link to share the replay', url);
+  }
+}
+
+function showHistory() {
+  const games = readGames();
+  const rec = readRecord();
+  const row = (g, i) => {
+    const when = new Date(g.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const how = g.won ? 'Won' : g.cause === 'starve' ? 'Starved' : 'Destroyed';
+    return `<li><a href="#" data-i="${i}">${when} · ${SIZES[g.size] ? SIZES[g.size].name : '?'} · <b>${how}</b> on turn ${g.turns} · ${g.kills}/${g.fired} kills</a></li>`;
+  };
+  $('sheet').classList.remove('win');
+  $('sheet').innerHTML = `
+    <h2>Past games</h2>
+    <p>${rec.wins} won of ${rec.games} played · best streak ${rec.best}. Tap a game to watch it again.</p>
+    <ul class="games">${games.length ? games.map(row).join('') : '<li>No finished games saved on this device yet.</li>'}</ul>
+    <button id="close">Close</button>`;
+  openSheet(G.over);
+  $('close').onclick = () => (G.over ? finish() : closeSheet());
+  $('sheet').querySelectorAll('a[data-i]').forEach((el) => {
+    el.onclick = (e) => {
+      e.preventDefault();
+      viewGame(games[Number(el.dataset.i)].code, 'saved');
+    };
+  });
+}
+
+function record(won) {
+  const s = readRecord();
   s.games++;
   if (won) {
     s.wins++;
@@ -1223,11 +1465,12 @@ function finish() {
   const { state } = G;
   const firstTime = !G.over;
   G.over = true;
+  G.review = null;
   const me = state.ships[0];
   if (firstTime) {
-    G.result = record(me.alive);
+    G.result = G.viewing ? readRecord() : record(me.alive);
     buildReplay();
-    if (!me.alive) {
+    if (!me.alive && !G.viewing) {
       ruin([me], 0);
       addFx('flash', {}, 700);
     }
@@ -1291,14 +1534,26 @@ function finish() {
   const badge = me.alive && rec.streak > 1 && rec.streak === rec.best ? '<p class="badge">New best streak</p>' : '';
 
   $('sheet').classList.toggle('win', me.alive);
+  const tag = G.viewing === 'shared' ? '<p class="badge">Shared replay · “you” is the blue ship</p>'
+    : G.viewing ? '<p class="badge">Saved game</p>' : '';
   $('sheet').innerHTML = `
-    <h2>${title}</h2>
+    ${tag}<h2>${title}</h2>
     <p>${why}</p>${badge}
     <div class="stats">${stats}</div>
     <ul>${[...shots, ...fate].map((s) => `<li>${s}</li>`).join('')}</ul>
-    <button id="again">${me.alive ? 'Play again' : 'New game'}</button>`;
+    <button id="again">${me.alive && !G.viewing ? 'Play again' : 'New game'}</button>
+    <button id="share" class="alt">Share this replay</button>
+    <button id="spast" class="alt">Past games</button>`;
   openSheet(true);
   $('again').onclick = () => newGame();
+  $('share').onclick = share;
+  $('spast').onclick = showHistory;
+  if (firstTime && !G.viewing) {
+    saveGame({
+      t: Date.now(), size: G.size, won: me.alive, cause: me.cause, turns: me.alive ? state.turn : me.diedTurn,
+      kills, fired, code: encodeGame(state, G.size),
+    });
+  }
 }
 
 function showRules() {
@@ -1318,8 +1573,22 @@ function showRules() {
       <li>Every ship leaves a <b>trail</b>. When you stand on a hex another ship stood on in the last ${r.TRAIL_TURNS} turns, you learn how many turns ago (mark T). Older trails have faded.</li>
       <li>A destroyed ship leaves a <b>wreck</b>: a grey star holding its energy, unless it was on the target hex itself.</li>
     </ul>
-    <button id="close">Close</button>`;
+    <button id="close">Close</button>
+    <button id="about" class="alt">About</button>`;
   openSheet(false);
+  $('close').onclick = () => (G.over ? finish() : closeSheet());
+  $('about').onclick = showAbout;
+}
+
+function showAbout() {
+  $('sheet').classList.remove('win');
+  $('sheet').innerHTML = `
+    <h2>Dark Forest</h2>
+    <p>Version <b>${VERSION}</b> · build ${BUILD}</p>
+    <p>A solo, turn-based game of hiding and hunting among the stars. Everything useful you do gives away where you did it.</p>
+    <p>Made by <a href="https://abluestar.com" target="_blank" rel="noopener">abluestar.com</a></p>
+    <button id="close">Close</button>`;
+  openSheet(G.over);
   $('close').onclick = () => (G.over ? finish() : closeSheet());
 }
 
@@ -1362,6 +1631,9 @@ $('fire').onclick = () => play({ type: 'fire', ...G.selected });
 $('feed').onclick = () => play({ type: 'feed' });
 $('jump').onclick = () => play({ type: 'jump', ...G.selected });
 $('help').onclick = showRules;
+$('review').onclick = () => (G.review ? endReview() : review(1, true));
+$('past').onclick = showHistory;
+$('ver').onclick = showAbout;
 $('debug').onclick = () => {
   showAll = !showAll;
   refresh();
@@ -1373,7 +1645,16 @@ document.querySelectorAll('#sizes button').forEach((b, i) => {
 });
 
 window.addEventListener('resize', resize);
+// The board's room changes when rows above or below it appear and go. A
+// stale size puts every tap on the wrong hex, worst on the big boards.
+new ResizeObserver(() => G && resize()).observe(canvas);
+const openLink = () => {
+  if (location.hash.startsWith('#g=')) viewGame(location.hash.slice(3), 'shared');
+};
+window.addEventListener('hashchange', openLink);
+const linked = location.hash;
 newGame();
 resize();
+if (linked.startsWith('#g=')) viewGame(linked.slice(3), 'shared');
 requestAnimationFrame(frame);
 if (new URLSearchParams(location.search).has('debug')) window.G = () => G;

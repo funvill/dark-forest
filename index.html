@@ -30,7 +30,9 @@
   #bar button.go { background: #1f4f7a; border-color: #4aa3e8; }
   #bar button.danger.go { background: #7a2323; border-color: #ef6a5a; }
   #bar button.armed { background: #1d4a3a; border-color: #78e6aa; }
-  body.placing #bar { grid-template-columns: 1fr; }
+  body.placing #bar { grid-template-columns: 2fr 1fr; }
+  #past { display: none !important; }
+  body.placing #past { display: flex !important; }
   #sizes { display: none; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 8px; }
   body.placing #sizes { display: grid; }
   body.ended #sizes { display: none; }
@@ -38,7 +40,7 @@
     font-size: 14px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   #sizes button small { font-weight: 400; font-size: 11px; color: #8a99b0; }
   #sizes button.on { background: #1f4f7a; border-color: #4aa3e8; }
-  body.placing #bar button:not(#move) { display: none; }
+  body.placing #bar button:not(#move):not(#past) { display: none; }
   #sheet { max-height: 46%; overflow: auto; background: #0e1522;
     border-top: 1px solid #2a3850; padding: 14px 16px; display: none; }
   body.ended #log, body.ended #bar { display: none; }
@@ -62,12 +64,36 @@
   #tip { position: absolute; display: none; max-width: 250px; pointer-events: none; background: #101a2bf2;
     border: 1px solid #33455f; border-radius: 8px; padding: 7px 10px; font-size: 12.5px; color: #cfd9e8;
     box-shadow: 0 6px 20px #000a; z-index: 2; }
-  #ver { position: absolute; right: 8px; bottom: 4px; font-size: 11px; color: #7f8da3; pointer-events: none;
+  #ver { position: absolute; right: 8px; bottom: 4px; font-size: 11px; color: #7f8da3; cursor: pointer; padding: 4px 0 0 8px;
     font-variant-numeric: tabular-nums; z-index: 1; }
   #tip div + div { margin-top: 3px; }
   #replay { position: absolute; right: 8px; top: 4px; display: none; gap: 6px; z-index: 1; }
-  body.ended #replay { display: flex; }
-  #replay button { min-width: 44px; min-height: 36px; border-radius: 8px; border: 1px solid #2a3850; background: #141d2cdd;
+  body.ended #replay, body.reviewing #replay { display: flex; }
+  body.reviewing #bar { opacity: .35; pointer-events: none; }
+  #top button:disabled { opacity: .35; }
+  #toasts { position: absolute; left: 8px; top: 6px; display: flex; flex-direction: column; gap: 4px; z-index: 1; max-width: 72%; }
+  body.ended #toasts, body.placing #toasts, body.reviewing #toasts { display: none; }
+  .toast { background: #101a2be6; border: 1px solid #33455f; border-radius: 8px;
+    padding: 5px 9px; font-size: 12.5px; color: #e8eef8; cursor: pointer; }
+  .toast b { color: var(--c); }
+  .toast.t0 { animation: toastIn 9s ease-out forwards; }
+  .toast.t1 { opacity: .42; }
+  .toast.t2 { opacity: .24; }
+  @keyframes toastIn {
+    0% { opacity: 0; transform: translateY(-12px) scale(1.08); background: #ffffff; color: #06101a; }
+    3% { opacity: 1; transform: none; background: #dfe9f7; color: #06101a; }
+    10% { opacity: 1; background: #101a2be6; color: #e8eef8; }
+    100% { opacity: .62; }
+  }
+  @media (prefers-reduced-motion: reduce) { .toast.t0 { animation: none; opacity: .8; } }
+  #sheet button.alt { background: #1b2a40; color: #cfe0f5; margin-top: 6px; min-height: 42px; font-size: 14px; }
+  #sheet.win button.alt { background: #3a3012; color: #ffe9a8; }
+  #sheet a { color: #6fc3ff; }
+  #sheet ul.games { list-style: none; padding-left: 0; }
+  #sheet ul.games a { display: block; padding: 8px 10px; margin: 4px 0; background: #141d2c; border-radius: 8px; color: #cfd9e8; text-decoration: none; }
+  #sheet ul.games a b { color: #fff; }
+  #replay { flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
+  #replay button { min-width: 44px; padding: 0 8px; min-height: 36px; border-radius: 8px; border: 1px solid #2a3850; background: #141d2cdd;
     color: #e8eef8; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
   #tip b { color: #fff; }
   #tip i { color: #8a99b0; font-style: normal; }
@@ -81,6 +107,7 @@
     <div class="stat">Ships alive <b id="alive">3</b></div>
     <div class="spacer"></div>
     <button id="help">Rules</button>
+    <button id="review">Replay</button>
     <button id="debug">Show all</button>
   </div>
   <div id="board">
@@ -88,6 +115,7 @@
     <div id="tip"></div>
     <div id="ver"></div>
     <div id="replay"></div>
+    <div id="toasts"></div>
   </div>
   <div id="sheet"></div>
   <div id="log"></div>
@@ -97,6 +125,7 @@
     <button id="jump">Jump<small></small></button>
     <button id="fire" class="danger">Fire<small></small></button>
     <button id="feed">Feed<small></small></button>
+    <button id="past">Past games<small>watch them again</small></button>
   </div>
   <script type="module" src="src/main.js"></script>
 </body>
