@@ -31,7 +31,7 @@ const REPLAY_SPEEDS = [1, 2, 4, 0.5];
 const REPLAY_HOLD_MS = 3500;
 
 let G = null;
-let geo = { size: 20, cx: 0, cy: 0, w: 0, h: 0 };
+let geo = { size: 20, cx: 0, cy: 0, w: 0, h: 0, k: 1 }; // k: screen pixels per layout pixel, above 1 when the page is enlarged to fit a phone
 let showAll = false;
 let hover = null;
 let fx = []; // short-lived effects: bursts, beams, blasts, sparks
@@ -136,6 +136,29 @@ function begin(h) {
 
 // ---------- geometry ----------
 
+// Some phone browsers lay the page out as if the screen were a desktop
+// monitor about 980 pixels wide ("desktop site" mode, and some in-app
+// browsers), which leaves this game as a small strip down the middle. When
+// the page is far wider than a phone and the screen is tall and touch-only,
+// lay the game out at a phone's width and enlarge it to fill the screen.
+const PHONE_WIDTH = 412;
+function fit() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const forced = new URLSearchParams(location.search).has('fit'); // for testing on a desktop
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  const tooWide = w > 1.3 * (window.screen.width || w) || w >= 900;
+  const on = forced || (touch && tooWide && h > w * 1.6);
+  const scale = on ? w / PHONE_WIDTH : 1;
+  const b = document.body.style;
+  b.width = on ? PHONE_WIDTH + 'px' : '';
+  b.maxWidth = on ? 'none' : '';
+  b.height = on ? h / scale + 'px' : '';
+  b.margin = on ? '0' : '';
+  b.transformOrigin = '0 0';
+  b.transform = on ? `scale(${scale})` : '';
+}
+
 function resize() {
   const box = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
@@ -148,6 +171,7 @@ function resize() {
   geo.cy = box.height / 2;
   geo.w = box.width;
   geo.h = box.height;
+  geo.k = canvas.offsetWidth ? box.width / canvas.offsetWidth : 1;
 }
 
 const center = (h) => ({
@@ -626,9 +650,9 @@ const turnToward = (from, to, t) => {
 function label(text) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.font = '600 13px system-ui';
+  ctx.font = `600 ${Math.round(13 * geo.k)}px system-ui`;
   ctx.fillStyle = '#9fb0c8';
-  ctx.fillText(text, 12, 8);
+  ctx.fillText(text, 12 * geo.k, 8 * geo.k);
 }
 
 function drawPlacing(now) {
@@ -1198,12 +1222,16 @@ function showTip() {
   if (!h || G.over) return (tip.style.display = 'none');
   tip.innerHTML = describe(h).map((l) => `<div>${l}</div>`).join('');
   tip.style.display = 'block';
+  // The tip is placed in layout pixels; the board is measured in screen pixels.
   const c = center(h);
+  const cx = c.x / geo.k;
+  const cy = c.y / geo.k;
+  const size = geo.size / geo.k;
   const w = tip.offsetWidth;
   const ht = tip.offsetHeight;
-  const x = Math.min(geo.w - w - 6, Math.max(6, c.x - w / 2));
-  let y = c.y - geo.size * 1.2 - ht;
-  if (y < 6) y = c.y + geo.size * 1.2;
+  const x = Math.min(geo.w / geo.k - w - 6, Math.max(6, cx - w / 2));
+  let y = cy - size * 1.2 - ht;
+  if (y < 6) y = cy + size * 1.2;
   tip.style.left = x + 'px';
   tip.style.top = y + 'px';
 }
@@ -1644,7 +1672,11 @@ document.querySelectorAll('#sizes button').forEach((b, i) => {
   b.onclick = () => newGame(i);
 });
 
-window.addEventListener('resize', resize);
+window.addEventListener('resize', () => {
+  fit();
+  resize();
+});
+fit();
 // The board's room changes when rows above or below it appear and go. A
 // stale size puts every tap on the wrong hex, worst on the big boards.
 new ResizeObserver(() => G && resize()).observe(canvas);
